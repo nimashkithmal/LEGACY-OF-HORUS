@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import express from 'express'
+import nodemailer from 'nodemailer'
 import { MongoClient } from 'mongodb'
 
 const serverDirectory = dirname(fileURLToPath(import.meta.url))
@@ -32,6 +33,10 @@ const db = mongo.db(process.env.MONGODB_DB ?? 'legacy_of_horus')
 const donations = db.collection('donations')
 const admins = db.collection('admins')
 const settings = db.collection('settings')
+const sponsors = db.collection('sponsors')
+const expenses = db.collection('expenses')
+const supportContacts = db.collection('support_contacts')
+const passwordOtps = db.collection('password_otps')
 
 await Promise.all([
   donations.createIndexes([
@@ -43,9 +48,17 @@ await Promise.all([
 ])
 await settings.updateOne(
   { _id: 'campaign' },
-  { $setOnInsert: { bankAccounts: [], showCampaignSection: true, updatedAt: new Date() } },
+  { $setOnInsert: { bankAccounts: [], showCampaignSection: true, fundraisingGoal: 1000000, sponsorThreshold: 3000, showExpensesSection: true, updatedAt: new Date() } },
   { upsert: true },
 )
+const supportContactCount = await supportContacts.countDocuments()
+if (supportContactCount === 0) {
+  await supportContacts.insertMany([
+    { id: randomUUID(), name: 'IMASHA DESHAN', phone: '0777447517', role: 'Walk contact', imageName: 'organizer-01.jpg', imageData: '/organizer-01.jpg', visible: true, createdAt: new Date(), updatedAt: new Date() },
+    { id: randomUUID(), name: 'Nimash Kithmal', phone: '0760579023', role: 'Walk contact', imageName: 'organizer-02.jpg', imageData: '/organizer-02.jpg', visible: true, createdAt: new Date(), updatedAt: new Date() },
+    { id: randomUUID(), name: 'Prabodha Rathnayaka', phone: '0779283450', role: 'Walk contact', imageName: 'organizer-03.jpg', imageData: '/organizer-03.jpg', visible: true, createdAt: new Date(), updatedAt: new Date() },
+  ])
+}
 const campaignSettings = await settings.findOne({ _id: 'campaign' })
 if (!Array.isArray(campaignSettings?.bankAccounts)) {
   const legacyBank = campaignSettings?.bankDetails
@@ -149,7 +162,7 @@ function requireAdmin(request, response, next) {
 }
 
 function publicUser(user) {
-  return { id: user.id, name: user.name, email: user.email, role: user.role, status: user.status, createdAt: user.createdAt }
+  return { id: user.id, name: user.name, email: user.email, role: user.role, status: user.status, createdAt: user.createdAt, profileImageData: user.profileImageData ?? '' }
 }
 
 async function hashPassword(password) {
@@ -164,6 +177,28 @@ async function verifyPassword(password, storedHash) {
   const actual = Buffer.from(await scrypt(password, salt, 64))
   const expected = Buffer.from(expectedHex, 'hex')
   return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
+function otpHash(email, otp) {
+  return createHmac('sha256', process.env.SESSION_SECRET).update(`${email}:${otp}`).digest('hex')
+}
+
+async function sendOtpEmail(email, otp, purpose) {
+  if (!process.env.SMTP_EMAIL || !process.env.SMTP_APP_PASSWORD) {
+    throw new Error('Email OTP is not configured. Set SMTP_EMAIL and SMTP_APP_PASSWORD in .env.local.')
+  }
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST ?? 'smtp.gmail.com',
+    port: Number(process.env.SMTP_PORT ?? 465),
+    secure: (process.env.SMTP_SECURE ?? 'true').toLowerCase() !== 'false',
+    auth: { user: process.env.SMTP_EMAIL, pass: process.env.SMTP_APP_PASSWORD },
+  })
+  await transporter.sendMail({
+    from: process.env.SMTP_FROM ?? `Legacy of Horus <${process.env.SMTP_EMAIL}>`,
+    to: email,
+    subject: `Legacy of Horus - ${purpose}`,
+    text: `Your verification code is ${otp}. It expires in 15 minutes.`,
+  })
 }
 
 function validBankDetails(value) {
@@ -188,18 +223,29 @@ app.get('/api/health', async (_request, response) => {
 })
 
 app.get('/api/public/bootstrap', async (_request, response) => {
-  const [campaign, approvedTotal, supporters, approvedCount] = await Promise.all([
+  const [campaign, approvedTotal, supporters, approvedCount, publicSponsors, publicExpenses, publicSupportContacts] = await Promise.all([
     settings.findOne({ _id: 'campaign' }),
     donations.aggregate([{ $match: { status: 'approved' } }, { $group: { _id: null, amount: { $sum: '$amount' } } }]).next(),
     donations.find({ status: 'approved', showPublicly: true }, { projection: { name: 1, amount: 1, createdAt: 1, donorPhotoData: 1 } }).sort({ createdAt: -1 }).toArray(),
     donations.countDocuments({ status: 'approved' }),
+    sponsors.find({ visible: true }).sort({ amount: -1, createdAt: -1 }).toArray(),
+    expenses.find({ visible: true }).sort({ createdAt: -1 }).toArray(),
+    supportContacts.find({ visible: true }).sort({ createdAt: 1 }).toArray(),
   ])
+  const sponsorThreshold = Number.isSafeInteger(campaign?.sponsorThreshold) && campaign.sponsorThreshold >= 0 ? campaign.sponsorThreshold : 0
+  const fundraisingGoal = Number.isSafeInteger(campaign?.fundraisingGoal) && campaign.fundraisingGoal > 0 ? campaign.fundraisingGoal : 1000000
   response.json({
     bankAccounts: Array.isArray(campaign.bankAccounts) ? campaign.bankAccounts : [],
     showCampaignSection: campaign.showCampaignSection,
+    sponsorThreshold,
+    fundraisingGoal,
+    showExpensesSection: campaign.showExpensesSection !== false,
     raised: approvedTotal?.amount ?? 0,
     approvedCount,
     supporters: supporters.map(({ _id, name, amount, createdAt, donorPhotoData }) => ({ id: String(_id), name, amount, createdAt, donorPhotoData: donorPhotoData ?? '' })),
+    sponsors: publicSponsors.filter((sponsor) => sponsor.amount >= sponsorThreshold).map(({ _id, nic, ...sponsor }) => ({ ...sponsor, id: String(_id) })),
+    expenses: publicExpenses.map(({ _id, nic, receiptData, ...expense }) => ({ ...expense, id: String(_id) })),
+    supportContacts: publicSupportContacts.map(({ _id, ...contact }) => ({ ...contact, id: String(_id) })),
   })
 })
 
@@ -213,7 +259,7 @@ app.post('/api/public/donations', async (request, response) => {
   const validNic = /^(?:\d{9}[vVxX]|\d{12})$/.test(cleanNic)
   const validReceipt = typeof receiptData === 'string' && /^data:image\/(?:png|jpeg|webp|gif);base64,/.test(receiptData)
   const validDonorPhoto = donorPhotoData === '' || (typeof donorPhotoData === 'string' && /^data:image\/(?:png|jpeg|webp);base64,/.test(donorPhotoData))
-  if (!cleanName || !validNic || !cleanReference || !cleanPhone || !Number.isSafeInteger(numericAmount) || numericAmount < 100 || !validReceipt || !validDonorPhoto) {
+  if (!cleanName || !validNic || !cleanReference || !cleanPhone || !Number.isSafeInteger(numericAmount) || numericAmount < 1000 || !validReceipt || !validDonorPhoto) {
     return response.status(400).json({ error: 'Please check the required donation details and receipt image.' })
   }
   if (Buffer.byteLength(receiptData, 'utf8') > maxImageUploadBytes) return response.status(413).json({ error: 'Receipt image exceeds the 10 MB upload limit.' })
@@ -337,9 +383,189 @@ app.delete('/api/admin/users/:id', requireUser, requireAdmin, async (request, re
   response.status(204).end()
 })
 
+app.patch('/api/admin/profile', requireUser, async (request, response) => {
+  const name = typeof request.body?.name === 'string' ? request.body.name.trim() : ''
+  const profileImageData = typeof request.body?.profileImageData === 'string' ? request.body.profileImageData : ''
+  if (!name) return response.status(400).json({ error: 'A profile name is required.' })
+  if (profileImageData && !/^data:image\/(?:png|jpeg|webp);base64,/.test(profileImageData)) {
+    return response.status(400).json({ error: 'Profile image is invalid.' })
+  }
+  await admins.updateOne({ id: request.user.id }, { $set: { name: name.slice(0, 100), profileImageData } })
+  response.json({ user: publicUser(await admins.findOne({ id: request.user.id })) })
+})
+
+app.post('/api/admin/profile/password', requireUser, async (request, response) => {
+  const currentPassword = typeof request.body?.currentPassword === 'string' ? request.body.currentPassword : ''
+  const newPassword = typeof request.body?.newPassword === 'string' ? request.body.newPassword : ''
+  if (newPassword.length < 12) return response.status(400).json({ error: 'New password must be at least 12 characters.' })
+  if (!(await verifyPassword(currentPassword, request.user.passwordHash))) return response.status(400).json({ error: 'The current password is incorrect.' })
+  await admins.updateOne({ id: request.user.id }, { $set: { passwordHash: await hashPassword(newPassword), passwordChangedAt: new Date() } })
+  response.json({ ok: true })
+})
+
+app.post('/api/admin/password/forgot', async (request, response) => {
+  const email = typeof request.body?.email === 'string' ? request.body.email.trim().toLowerCase() : ''
+  const user = await admins.findOne({ email, status: 'active' })
+  if (user) {
+    const otp = String(randomBytes(3).readUIntBE(0, 3) % 900000 + 100000)
+    await passwordOtps.deleteMany({ email, purpose: 'password-reset' })
+    await passwordOtps.insertOne({ email, purpose: 'password-reset', codeHash: otpHash(email, otp), expiresAt: new Date(Date.now() + 15 * 60 * 1000), createdAt: new Date() })
+    await sendOtpEmail(email, otp, 'password reset verification code')
+  }
+  response.json({ ok: true, message: 'If the account exists, a verification code has been sent to its email address.' })
+})
+
+app.post('/api/admin/password/reset', async (request, response) => {
+  const email = typeof request.body?.email === 'string' ? request.body.email.trim().toLowerCase() : ''
+  const otp = typeof request.body?.otp === 'string' ? request.body.otp.trim() : ''
+  const newPassword = typeof request.body?.newPassword === 'string' ? request.body.newPassword : ''
+  if (newPassword.length < 12) return response.status(400).json({ error: 'New password must be at least 12 characters.' })
+  const reset = await passwordOtps.findOne({ email, purpose: 'password-reset', expiresAt: { $gt: new Date() } })
+  if (!reset || reset.codeHash !== otpHash(email, otp)) return response.status(400).json({ error: 'The verification code is invalid or expired.' })
+  const user = await admins.findOne({ email, status: 'active' })
+  if (!user) return response.status(404).json({ error: 'Account not found.' })
+  await admins.updateOne({ id: user.id }, { $set: { passwordHash: await hashPassword(newPassword), passwordChangedAt: new Date() } })
+  await passwordOtps.deleteMany({ email, purpose: 'password-reset' })
+  response.json({ ok: true })
+})
+
+app.post('/api/admin/profile/email/request', requireUser, async (request, response) => {
+  const email = typeof request.body?.email === 'string' ? request.body.email.trim().toLowerCase() : ''
+  if (!/^\S+@\S+\.\S+$/.test(email)) return response.status(400).json({ error: 'Enter a valid email address.' })
+  if (await admins.findOne({ email })) return response.status(409).json({ error: 'This email is already in use.' })
+  const otp = String(randomBytes(3).readUIntBE(0, 3) % 900000 + 100000)
+  await passwordOtps.deleteMany({ email: request.user.email, purpose: 'email-change' })
+  await passwordOtps.insertOne({ email: request.user.email, purpose: 'email-change', newEmail: email, codeHash: otpHash(email, otp), expiresAt: new Date(Date.now() + 15 * 60 * 1000), createdAt: new Date() })
+  await sendOtpEmail(email, otp, 'email change verification code')
+  response.json({ ok: true })
+})
+
+app.post('/api/admin/profile/email/confirm', requireUser, async (request, response) => {
+  const otp = typeof request.body?.otp === 'string' ? request.body.otp.trim() : ''
+  const change = await passwordOtps.findOne({ email: request.user.email, purpose: 'email-change', expiresAt: { $gt: new Date() } })
+  if (!change || change.codeHash !== otpHash(change.newEmail, otp)) return response.status(400).json({ error: 'The verification code is invalid or expired.' })
+  if (await admins.findOne({ email: change.newEmail })) return response.status(409).json({ error: 'This email is already in use.' })
+  await admins.updateOne({ id: request.user.id }, { $set: { email: change.newEmail } })
+  await passwordOtps.deleteMany({ email: request.user.email, purpose: 'email-change' })
+  response.json({ user: publicUser(await admins.findOne({ id: request.user.id })) })
+})
+
+app.get('/api/admin/sponsors', requireUser, requireAdmin, async (_request, response) => {
+  const rows = await sponsors.find({}).sort({ createdAt: -1 }).toArray()
+  response.json(rows.map(({ _id, ...sponsor }) => ({ ...sponsor, id: sponsor.id ?? String(_id) })))
+})
+
+app.post('/api/admin/sponsors', requireUser, requireAdmin, async (request, response) => {
+  const { name, nic, amount, imageData = '', imageName = '' } = request.body ?? {}
+  const cleanName = typeof name === 'string' ? name.trim() : ''
+  const cleanNic = typeof nic === 'string' ? nic.trim() : ''
+  const numericAmount = Number(amount)
+  if (!cleanName || !/^(?:\d{9}[vVxX]|\d{12})$/.test(cleanNic) || !Number.isSafeInteger(numericAmount) || numericAmount < 0) return response.status(400).json({ error: 'Enter a sponsor name, valid NIC, and amount.' })
+  if (imageData && (typeof imageData !== 'string' || !/^data:image\/(?:png|jpeg|webp|gif);base64,/.test(imageData))) return response.status(400).json({ error: 'Sponsor image is invalid.' })
+  const sponsor = { id: randomUUID(), name: cleanName.slice(0, 100), nic: cleanNic, amount: numericAmount, imageName: typeof imageName === 'string' ? imageName.slice(0, 180) : '', imageData: typeof imageData === 'string' ? imageData : '', visible: true, createdAt: new Date(), updatedAt: new Date() }
+  await sponsors.insertOne(sponsor)
+  response.status(201).json({ sponsor })
+})
+
+app.patch('/api/admin/sponsors/:id', requireUser, requireAdmin, async (request, response) => {
+  const sponsor = await sponsors.findOne({ id: request.params.id })
+  if (!sponsor) return response.status(404).json({ error: 'Sponsor not found.' })
+  const updates = { updatedAt: new Date() }
+  if (typeof request.body?.visible === 'boolean') updates.visible = request.body.visible
+  if (typeof request.body?.name === 'string' && request.body.name.trim()) updates.name = request.body.name.trim().slice(0, 100)
+  if (typeof request.body?.nic === 'string') updates.nic = request.body.nic.trim()
+  if (request.body?.amount !== undefined) {
+    const amount = Number(request.body.amount)
+    if (!Number.isSafeInteger(amount) || amount < 0) return response.status(400).json({ error: 'Sponsor amount is invalid.' })
+    updates.amount = amount
+  }
+  await sponsors.updateOne({ id: sponsor.id }, { $set: updates })
+  response.json({ sponsor: { ...sponsor, ...updates } })
+})
+
+app.delete('/api/admin/sponsors/:id', requireUser, requireAdmin, async (request, response) => {
+  const result = await sponsors.deleteOne({ id: request.params.id })
+  if (!result.deletedCount) return response.status(404).json({ error: 'Sponsor not found.' })
+  response.status(204).end()
+})
+
+app.get('/api/admin/expenses', requireUser, async (_request, response) => {
+  const rows = await expenses.find({}).sort({ createdAt: -1 }).toArray()
+  response.json(rows.map(({ _id, ...expense }) => ({ ...expense, id: expense.id ?? String(_id) })))
+})
+
+app.post('/api/admin/expenses', requireUser, requireAdmin, async (request, response) => {
+  const { title, amount, category = '', receiptData = '', receiptName = '' } = request.body ?? {}
+  const numericAmount = Number(amount)
+  if (typeof title !== 'string' || !title.trim() || !Number.isSafeInteger(numericAmount) || numericAmount < 0) return response.status(400).json({ error: 'Enter an expense title and amount.' })
+  if (receiptData && (typeof receiptData !== 'string' || !/^data:image\/(?:png|jpeg|webp|gif);base64,/.test(receiptData))) return response.status(400).json({ error: 'Expense receipt is invalid.' })
+  const expense = { id: randomUUID(), title: title.trim().slice(0, 160), amount: numericAmount, category: typeof category === 'string' ? category.trim().slice(0, 100) : '', receiptName: typeof receiptName === 'string' ? receiptName.slice(0, 180) : '', receiptData: typeof receiptData === 'string' ? receiptData : '', visible: true, createdAt: new Date(), updatedAt: new Date() }
+  await expenses.insertOne(expense)
+  response.status(201).json({ expense })
+})
+
+app.patch('/api/admin/expenses/:id', requireUser, requireAdmin, async (request, response) => {
+  const expense = await expenses.findOne({ id: request.params.id })
+  if (!expense) return response.status(404).json({ error: 'Expense not found.' })
+  const updates = { updatedAt: new Date() }
+  if (typeof request.body?.visible === 'boolean') updates.visible = request.body.visible
+  if (typeof request.body?.title === 'string' && request.body.title.trim()) updates.title = request.body.title.trim().slice(0, 160)
+  if (typeof request.body?.category === 'string') updates.category = request.body.category.trim().slice(0, 100)
+  if (request.body?.amount !== undefined) {
+    const amount = Number(request.body.amount)
+    if (!Number.isSafeInteger(amount) || amount < 0) return response.status(400).json({ error: 'Expense amount is invalid.' })
+    updates.amount = amount
+  }
+  await expenses.updateOne({ id: expense.id }, { $set: updates })
+  response.json({ expense: { ...expense, ...updates } })
+})
+
+app.delete('/api/admin/expenses/:id', requireUser, requireAdmin, async (request, response) => {
+  const result = await expenses.deleteOne({ id: request.params.id })
+  if (!result.deletedCount) return response.status(404).json({ error: 'Expense not found.' })
+  response.status(204).end()
+})
+
+app.get('/api/admin/support-contacts', requireUser, requireAdmin, async (_request, response) => {
+  const rows = await supportContacts.find({}).sort({ createdAt: 1 }).toArray()
+  response.json(rows.map(({ _id, ...contact }) => ({ ...contact, id: contact.id ?? String(_id) })))
+})
+
+app.post('/api/admin/support-contacts', requireUser, requireAdmin, async (request, response) => {
+  const { name, phone, role = '', imageData = '', imageName = '' } = request.body ?? {}
+  const cleanName = typeof name === 'string' ? name.trim() : ''
+  const cleanPhone = typeof phone === 'string' ? phone.trim() : ''
+  if (!cleanName || !/^0\d{9}$/.test(cleanPhone)) return response.status(400).json({ error: 'Enter a support name and valid 10-digit Sri Lankan phone number.' })
+  if (imageData && (typeof imageData !== 'string' || !/^data:image\/(?:png|jpeg|webp);base64,/.test(imageData))) return response.status(400).json({ error: 'Support image is invalid.' })
+  const contact = { id: randomUUID(), name: cleanName.slice(0, 100), phone: cleanPhone, role: typeof role === 'string' ? role.trim().slice(0, 100) : '', imageName: typeof imageName === 'string' ? imageName.slice(0, 180) : '', imageData: typeof imageData === 'string' ? imageData : '', visible: true, createdAt: new Date(), updatedAt: new Date() }
+  await supportContacts.insertOne(contact)
+  response.status(201).json({ contact })
+})
+
+app.patch('/api/admin/support-contacts/:id', requireUser, requireAdmin, async (request, response) => {
+  const contact = await supportContacts.findOne({ id: request.params.id })
+  if (!contact) return response.status(404).json({ error: 'Support contact not found.' })
+  const updates = { updatedAt: new Date() }
+  if (typeof request.body?.name === 'string' && request.body.name.trim()) updates.name = request.body.name.trim().slice(0, 100)
+  if (typeof request.body?.phone === 'string') {
+    if (!/^0\d{9}$/.test(request.body.phone.trim())) return response.status(400).json({ error: 'Enter a valid 10-digit Sri Lankan phone number.' })
+    updates.phone = request.body.phone.trim()
+  }
+  if (typeof request.body?.role === 'string') updates.role = request.body.role.trim().slice(0, 100)
+  if (typeof request.body?.visible === 'boolean') updates.visible = request.body.visible
+  await supportContacts.updateOne({ id: contact.id }, { $set: updates })
+  response.json({ contact: { ...contact, ...updates } })
+})
+
+app.delete('/api/admin/support-contacts/:id', requireUser, requireAdmin, async (request, response) => {
+  const result = await supportContacts.deleteOne({ id: request.params.id })
+  if (!result.deletedCount) return response.status(404).json({ error: 'Support contact not found.' })
+  response.status(204).end()
+})
+
 app.put('/api/admin/settings/bank', requireUser, requireAdmin, async (request, response) => {
   const accounts = request.body?.bankAccounts
-  if (!Array.isArray(accounts) || accounts.length > 10 || !accounts.every(validBankDetails)) return response.status(400).json({ error: 'Provide up to 10 complete bank accounts.' })
+  if (!Array.isArray(accounts) || accounts.length > 2 || !accounts.every(validBankDetails)) return response.status(400).json({ error: 'Provide up to 2 complete bank accounts.' })
   const bankAccounts = accounts.map(sanitizeBankDetails)
   await settings.updateOne({ _id: 'campaign' }, { $set: { bankAccounts, updatedAt: new Date() }, $unset: { bankDetails: '' } }, { upsert: true })
   response.json({ bankAccounts })
@@ -349,6 +575,26 @@ app.put('/api/admin/settings/campaign-visibility', requireUser, requireAdmin, as
   if (typeof request.body?.showCampaignSection !== 'boolean') return response.status(400).json({ error: 'Expected a boolean visibility value.' })
   await settings.updateOne({ _id: 'campaign' }, { $set: { showCampaignSection: request.body.showCampaignSection, updatedAt: new Date() } }, { upsert: true })
   response.json({ showCampaignSection: request.body.showCampaignSection })
+})
+
+app.put('/api/admin/settings/fundraising-goal', requireUser, requireAdmin, async (request, response) => {
+  const goal = Number(request.body?.fundraisingGoal)
+  if (!Number.isSafeInteger(goal) || goal <= 0) return response.status(400).json({ error: 'Fundraising goal must be a valid amount greater than zero.' })
+  await settings.updateOne({ _id: 'campaign' }, { $set: { fundraisingGoal: goal, updatedAt: new Date() } }, { upsert: true })
+  response.json({ fundraisingGoal: goal })
+})
+
+app.put('/api/admin/settings/sponsor', requireUser, requireAdmin, async (request, response) => {
+  const threshold = Number(request.body?.sponsorThreshold)
+  if (!Number.isSafeInteger(threshold) || threshold < 0) return response.status(400).json({ error: 'Sponsor threshold must be a valid amount.' })
+  await settings.updateOne({ _id: 'campaign' }, { $set: { sponsorThreshold: threshold, updatedAt: new Date() } }, { upsert: true })
+  response.json({ sponsorThreshold: threshold })
+})
+
+app.put('/api/admin/settings/expenses-visibility', requireUser, requireAdmin, async (request, response) => {
+  if (typeof request.body?.showExpensesSection !== 'boolean') return response.status(400).json({ error: 'Expected a boolean visibility value.' })
+  await settings.updateOne({ _id: 'campaign' }, { $set: { showExpensesSection: request.body.showExpensesSection, updatedAt: new Date() } }, { upsert: true })
+  response.json({ showExpensesSection: request.body.showExpensesSection })
 })
 
 app.use((error, _request, response, _next) => {

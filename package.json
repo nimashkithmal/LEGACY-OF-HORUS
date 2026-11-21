@@ -16,6 +16,13 @@
     "start": "npm run start --workspace server"
   },
   "devDependencies": {
+    "@types/three": "^0.187.0",
     "concurrently": "^10.0.7"
+  },
+  "dependencies": {
+    "@google/model-viewer": "^4.4.0",
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
+    "three": "^0.187.0"
   }
 }
