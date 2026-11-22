@@ -263,9 +263,14 @@ function App() {
   const [managementMessage, setManagementMessage] = useState('')
   const [forgotPasswordMode, setForgotPasswordMode] = useState(false)
   const [forgotOtpSent, setForgotOtpSent] = useState(false)
+  const [forgotOtpVerified, setForgotOtpVerified] = useState(false)
+  const [forgotVerifiedOtp, setForgotVerifiedOtp] = useState('')
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [profileModalOpen, setProfileModalOpen] = useState(false)
   const [profileMessage, setProfileMessage] = useState('')
+  const [profilePasswordOtpSent, setProfilePasswordOtpSent] = useState(false)
+  const [profilePasswordOtpVerified, setProfilePasswordOtpVerified] = useState(false)
+  const [profileVerifiedOtp, setProfileVerifiedOtp] = useState('')
   const [profileImage, setProfileImage] = useState<{ name: string; dataUrl: string } | null>(null)
   const [addUserFormOpen, setAddUserFormOpen] = useState(false)
   const [addSponsorFormOpen, setAddSponsorFormOpen] = useState(false)
@@ -491,14 +496,31 @@ function App() {
       if (!forgotOtpSent) {
         await apiRequest('/admin/password/forgot', { method: 'POST', body: JSON.stringify({ email: String(formData.get('resetEmail') ?? '').trim().toLowerCase() }) })
         setForgotOtpSent(true)
+      } else if (!forgotOtpVerified) {
+        const otp = String(formData.get('otp') ?? '').trim()
+        await apiRequest('/admin/password/verify-otp', { method: 'POST', body: JSON.stringify({
+          email: String(formData.get('resetEmail') ?? '').trim().toLowerCase(),
+          otp,
+        }) })
+        setForgotVerifiedOtp(otp)
+        setForgotOtpVerified(true)
+        setAdminError('')
       } else {
+        const newPassword = String(formData.get('newPassword') ?? '')
+        const confirmPassword = String(formData.get('confirmPassword') ?? '')
+        if (newPassword !== confirmPassword) {
+          setAdminError('New password and confirmation password do not match.')
+          return
+        }
         await apiRequest('/admin/password/reset', { method: 'POST', body: JSON.stringify({
           email: String(formData.get('resetEmail') ?? '').trim().toLowerCase(),
-          otp: String(formData.get('otp') ?? '').trim(),
-          newPassword: String(formData.get('newPassword') ?? ''),
+          otp: forgotVerifiedOtp,
+          newPassword,
         }) })
         setForgotPasswordMode(false)
         setForgotOtpSent(false)
+        setForgotOtpVerified(false)
+        setForgotVerifiedOtp('')
         setAdminError('Password changed. Please sign in.')
       }
     } catch (error) {
@@ -698,6 +720,9 @@ function App() {
     setAccountMenuOpen(false)
     setProfileImage(currentUser?.profileImageData ? { name: 'Profile image', dataUrl: currentUser.profileImageData } : null)
     setProfileMessage('')
+    setProfilePasswordOtpSent(false)
+    setProfilePasswordOtpVerified(false)
+    setProfileVerifiedOtp('')
     setProfileModalOpen(true)
   }
 
@@ -723,15 +748,36 @@ function App() {
     event.preventDefault()
     const formData = new FormData(event.currentTarget)
     try {
-      await apiRequest('/admin/profile/password', {
-        method: 'POST',
-        body: JSON.stringify({
-          currentPassword: String(formData.get('currentPassword') ?? ''),
-          newPassword: String(formData.get('newPassword') ?? ''),
-        }),
-      })
-      setProfileMessage('Password changed successfully.')
-      event.currentTarget.reset()
+      if (!profilePasswordOtpSent) {
+        await apiRequest('/admin/profile/password/request', { method: 'POST' })
+        setProfilePasswordOtpSent(true)
+        setProfileMessage(`Verification code sent to ${currentUser?.email ?? 'your account email'}.`)
+      } else if (!profilePasswordOtpVerified) {
+        const otp = String(formData.get('otp') ?? '').trim()
+        await apiRequest('/admin/profile/password/verify-otp', {
+          method: 'POST',
+          body: JSON.stringify({ otp }),
+        })
+        setProfileVerifiedOtp(otp)
+        setProfilePasswordOtpVerified(true)
+        setProfileMessage('Code verified. Enter your new password.')
+      } else {
+        const newPassword = String(formData.get('newPassword') ?? '')
+        const confirmPassword = String(formData.get('confirmPassword') ?? '')
+        if (newPassword !== confirmPassword) {
+          setProfileMessage('New password and confirmation password do not match.')
+          return
+        }
+        await apiRequest('/admin/profile/password', {
+          method: 'POST',
+          body: JSON.stringify({ otp: profileVerifiedOtp, newPassword }),
+        })
+        setProfileMessage('Password changed successfully.')
+        setProfilePasswordOtpSent(false)
+        setProfilePasswordOtpVerified(false)
+        setProfileVerifiedOtp('')
+        event.currentTarget.reset()
+      }
     } catch (error) {
       setProfileMessage(error instanceof Error ? error.message : 'Could not change password.')
     }
@@ -1232,13 +1278,16 @@ function App() {
             {forgotPasswordMode ? (
               <form className="admin-login-form" onSubmit={handleForgotPassword}>
                 <label className="field">Account email<input name="resetEmail" type="email" placeholder="admin@example.com" autoComplete="username" required /></label>
-                {forgotOtpSent ? <>
+                {forgotOtpSent && !forgotOtpVerified ? <>
                   <label className="field">Email OTP<input name="otp" inputMode="numeric" maxLength={6} placeholder="6-digit code" required /></label>
+                </> : null}
+                {forgotOtpVerified ? <>
                   <label className="field">New password<input name="newPassword" type="password" minLength={12} placeholder="At least 12 characters" required /></label>
+                  <label className="field">Confirm new password<input name="confirmPassword" type="password" minLength={12} placeholder="Re-enter new password" required /></label>
                 </> : null}
                 {adminError ? <p className="form-error" role="alert">{adminError}</p> : null}
-                <button className="button button-gold submit-button" type="submit">{forgotOtpSent ? 'Change password' : 'Send OTP'} <ArrowUpRight size={17} /></button>
-                <button type="button" className="text-action" onClick={() => { setForgotPasswordMode(false); setForgotOtpSent(false); setAdminError('') }}>Back to sign in</button>
+                <button className="button button-gold submit-button" type="submit">{!forgotOtpSent ? 'Send OTP' : !forgotOtpVerified ? 'Verify OTP' : 'Change password'} <ArrowUpRight size={17} /></button>
+                <button type="button" className="text-action" onClick={() => { setForgotPasswordMode(false); setForgotOtpSent(false); setForgotOtpVerified(false); setForgotVerifiedOtp(''); setAdminError('') }}>Back to sign in</button>
               </form>
             ) : (
               <form className="admin-login-form" onSubmit={handleAdminLogin}>
@@ -1246,7 +1295,7 @@ function App() {
                 <label className="field">Password<input name="password" type="password" placeholder="Enter password" autoComplete="current-password" required /></label>
                 {adminError ? <p className="form-error" role="alert">{adminError}</p> : null}
                 <button className="button button-gold submit-button" type="submit">Sign in <ArrowUpRight size={17} /></button>
-                <button type="button" className="text-action" onClick={() => { setForgotPasswordMode(true); setAdminError('') }}>Forgot password?</button>
+                <button type="button" className="text-action" onClick={() => { setForgotPasswordMode(true); setForgotOtpSent(false); setForgotOtpVerified(false); setForgotVerifiedOtp(''); setAdminError('') }}>Forgot password?</button>
               </form>
             )}
             <p className="login-warning"><ShieldCheck size={14} /> Secure server session. Access is limited to active campaign accounts.</p>
@@ -1524,9 +1573,16 @@ function App() {
             </form>
             <form className="profile-password-form" onSubmit={changeProfilePassword}>
               <span className="form-kicker">CHANGE PASSWORD</span>
-              <label className="field">Current password<input name="currentPassword" type="password" autoComplete="current-password" required /></label>
-              <label className="field">New password<input name="newPassword" type="password" minLength={12} autoComplete="new-password" required /></label>
-              <button className="button button-gold" type="submit">Change password</button>
+              {profilePasswordOtpSent && !profilePasswordOtpVerified ? (
+                <label className="field">Email verification code<input name="otp" inputMode="numeric" maxLength={6} placeholder="6-digit code" required /></label>
+              ) : null}
+              {profilePasswordOtpVerified ? <>
+                <label className="field">New password<input name="newPassword" type="password" minLength={12} autoComplete="new-password" placeholder="At least 12 characters" required /></label>
+                <label className="field">Confirm new password<input name="confirmPassword" type="password" minLength={12} autoComplete="new-password" placeholder="Re-enter new password" required /></label>
+              </> : null}
+              <button className="button button-gold" type="submit">
+                {!profilePasswordOtpSent ? 'Change password' : !profilePasswordOtpVerified ? 'Verify code' : 'Change password'}
+              </button>
             </form>
             {profileMessage ? <p className="user-success profile-message" role="status">{profileMessage}</p> : null}
           </section>

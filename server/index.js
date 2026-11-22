@@ -394,12 +394,30 @@ app.patch('/api/admin/profile', requireUser, async (request, response) => {
   response.json({ user: publicUser(await admins.findOne({ id: request.user.id })) })
 })
 
+app.post('/api/admin/profile/password/request', requireUser, async (request, response) => {
+  const email = request.user.email
+  const otp = String(randomBytes(3).readUIntBE(0, 3) % 900000 + 100000)
+  await passwordOtps.deleteMany({ email, purpose: 'password-change' })
+  await passwordOtps.insertOne({ email, purpose: 'password-change', codeHash: otpHash(email, otp), expiresAt: new Date(Date.now() + 15 * 60 * 1000), createdAt: new Date() })
+  await sendOtpEmail(email, otp, 'password change verification code')
+  response.json({ ok: true })
+})
+
+app.post('/api/admin/profile/password/verify-otp', requireUser, async (request, response) => {
+  const otp = typeof request.body?.otp === 'string' ? request.body.otp.trim() : ''
+  const reset = await passwordOtps.findOne({ email: request.user.email, purpose: 'password-change', expiresAt: { $gt: new Date() } })
+  if (!reset || reset.codeHash !== otpHash(request.user.email, otp)) return response.status(400).json({ error: 'The verification code is invalid or expired.' })
+  response.json({ ok: true })
+})
+
 app.post('/api/admin/profile/password', requireUser, async (request, response) => {
-  const currentPassword = typeof request.body?.currentPassword === 'string' ? request.body.currentPassword : ''
+  const otp = typeof request.body?.otp === 'string' ? request.body.otp.trim() : ''
   const newPassword = typeof request.body?.newPassword === 'string' ? request.body.newPassword : ''
   if (newPassword.length < 12) return response.status(400).json({ error: 'New password must be at least 12 characters.' })
-  if (!(await verifyPassword(currentPassword, request.user.passwordHash))) return response.status(400).json({ error: 'The current password is incorrect.' })
+  const reset = await passwordOtps.findOne({ email: request.user.email, purpose: 'password-change', expiresAt: { $gt: new Date() } })
+  if (!reset || reset.codeHash !== otpHash(request.user.email, otp)) return response.status(400).json({ error: 'The verification code is invalid or expired.' })
   await admins.updateOne({ id: request.user.id }, { $set: { passwordHash: await hashPassword(newPassword), passwordChangedAt: new Date() } })
+  await passwordOtps.deleteMany({ email: request.user.email, purpose: 'password-change' })
   response.json({ ok: true })
 })
 
@@ -413,6 +431,14 @@ app.post('/api/admin/password/forgot', async (request, response) => {
     await sendOtpEmail(email, otp, 'password reset verification code')
   }
   response.json({ ok: true, message: 'If the account exists, a verification code has been sent to its email address.' })
+})
+
+app.post('/api/admin/password/verify-otp', async (request, response) => {
+  const email = typeof request.body?.email === 'string' ? request.body.email.trim().toLowerCase() : ''
+  const otp = typeof request.body?.otp === 'string' ? request.body.otp.trim() : ''
+  const reset = await passwordOtps.findOne({ email, purpose: 'password-reset', expiresAt: { $gt: new Date() } })
+  if (!reset || reset.codeHash !== otpHash(email, otp)) return response.status(400).json({ error: 'The verification code is invalid or expired.' })
+  response.json({ ok: true })
 })
 
 app.post('/api/admin/password/reset', async (request, response) => {
