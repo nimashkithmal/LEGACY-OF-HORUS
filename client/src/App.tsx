@@ -321,6 +321,10 @@ function App() {
         setPublicData(data)
         setBankAccounts(data.bankAccounts)
         setShowCampaignSection(data.showCampaignSection)
+        setFundraisingGoal(data.fundraisingGoal)
+        setFundraisingGoalInput(String(data.fundraisingGoal))
+        setSponsorThreshold(data.sponsorThreshold)
+        setShowExpensesSection(data.showExpensesSection)
         setApiError('')
       } catch (error) {
         if (active) setApiError(error instanceof Error ? error.message : 'Could not load campaign data.')
