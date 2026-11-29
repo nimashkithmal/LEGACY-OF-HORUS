@@ -250,6 +250,8 @@ function App() {
   const [adminTab, setAdminTab] = useState<AdminTab>('contributions')
   const [showCampaignSection, setShowCampaignSection] = useState(true)
   const [fundraisingGoal, setFundraisingGoal] = useState(1000000)
+  const [fundraisingGoalInput, setFundraisingGoalInput] = useState('1000000')
+  const [isSavingFundraisingGoal, setIsSavingFundraisingGoal] = useState(false)
   const [bankAccounts, setBankAccounts] = useState<BankDetails[]>([])
   const [bankSaveMessage, setBankSaveMessage] = useState('')
   const [isSavingBankAccounts, setIsSavingBankAccounts] = useState(false)
@@ -294,10 +296,7 @@ function App() {
     setBankAccounts(data.bankAccounts)
     setShowCampaignSection(data.showCampaignSection)
     setFundraisingGoal(data.fundraisingGoal)
-    setSponsorThreshold(data.sponsorThreshold)
-    setFundraisingGoal(data.fundraisingGoal)
-    setSponsorThreshold(data.sponsorThreshold)
-    setShowExpensesSection(data.showExpensesSection)
+    setFundraisingGoalInput(String(data.fundraisingGoal))
     setSponsorThreshold(data.sponsorThreshold)
     setShowExpensesSection(data.showExpensesSection)
   }
@@ -961,14 +960,23 @@ function App() {
 
   async function saveFundraisingGoal(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const goal = Number(new FormData(event.currentTarget).get('fundraisingGoal'))
+    const goal = Number(fundraisingGoalInput)
+    setManagementMessage('')
+    if (!Number.isSafeInteger(goal) || goal <= 0) {
+      setManagementMessage('Enter a whole amount greater than zero.')
+      return
+    }
+    setIsSavingFundraisingGoal(true)
     try {
       const result = await apiRequest<{ fundraisingGoal: number }>('/admin/settings/fundraising-goal', { method: 'PUT', body: JSON.stringify({ fundraisingGoal: goal }) })
       setFundraisingGoal(result.fundraisingGoal)
+      setFundraisingGoalInput(String(result.fundraisingGoal))
       setPublicData((current) => ({ ...current, fundraisingGoal: result.fundraisingGoal }))
       setManagementMessage('Fundraising goal updated.')
     } catch (error) {
       setManagementMessage(error instanceof Error ? error.message : 'Could not update fundraising goal.')
+    } finally {
+      setIsSavingFundraisingGoal(false)
     }
   }
 
@@ -1395,8 +1403,8 @@ function App() {
                 </label>
               </div>
               <form className="fundraising-goal-form" onSubmit={saveFundraisingGoal}>
-                <label className="field">Fundraising goal (LKR)<input name="fundraisingGoal" type="number" min="1" step="1" defaultValue={fundraisingGoal} required /></label>
-                <button className="button button-gold" type="submit">Update goal</button>
+                <label className="field">Fundraising goal (LKR)<input name="fundraisingGoal" type="number" min="1" step="1" value={fundraisingGoalInput} onChange={(event) => setFundraisingGoalInput(event.target.value)} required /></label>
+                <button className="button button-gold" type="submit" disabled={isSavingFundraisingGoal}>{isSavingFundraisingGoal ? 'Updating…' : 'Update goal'}</button>
               </form>
               {managementMessage ? <p className="user-success" role="status">{managementMessage}</p> : null}
               <p className="visibility-note" role="status">{showCampaignSection ? 'The fundraising progress card is currently visible to visitors.' : 'The fundraising progress card is hidden. The campaign story and walk details remain visible.'}</p>
