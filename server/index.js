@@ -243,7 +243,7 @@ app.get('/api/public/bootstrap', async (_request, response) => {
     raised: approvedTotal?.amount ?? 0,
     approvedCount,
     supporters: supporters.map(({ _id, name, amount, createdAt, donorPhotoData }) => ({ id: String(_id), name, amount, createdAt, donorPhotoData: donorPhotoData ?? '' })),
-    sponsors: publicSponsors.filter((sponsor) => sponsor.amount >= sponsorThreshold).map(({ _id, nic, ...sponsor }) => ({ ...sponsor, id: String(_id) })),
+    sponsors: publicSponsors.filter((sponsor) => sponsor.supportDescription || sponsor.amount >= sponsorThreshold).map(({ _id, nic, ...sponsor }) => ({ ...sponsor, id: String(_id) })),
     expenses: publicExpenses.map(({ _id, nic, receiptData, ...expense }) => ({ ...expense, id: String(_id) })),
     supportContacts: publicSupportContacts.map(({ _id, ...contact }) => ({ ...contact, id: String(_id) })),
   })
@@ -482,13 +482,14 @@ app.get('/api/admin/sponsors', requireUser, requireAdmin, async (_request, respo
 })
 
 app.post('/api/admin/sponsors', requireUser, requireAdmin, async (request, response) => {
-  const { name, nic, amount, imageData = '', imageName = '' } = request.body ?? {}
+  const { name, nic, amount = 0, supportDescription = '', imageData = '', imageName = '' } = request.body ?? {}
   const cleanName = typeof name === 'string' ? name.trim() : ''
   const cleanNic = typeof nic === 'string' ? nic.trim() : ''
   const numericAmount = Number(amount)
   if (!cleanName || !/^(?:\d{9}[vVxX]|\d{12})$/.test(cleanNic) || !Number.isSafeInteger(numericAmount) || numericAmount < 0) return response.status(400).json({ error: 'Enter a sponsor name, valid NIC, and amount.' })
   if (imageData && (typeof imageData !== 'string' || !/^data:image\/(?:png|jpeg|webp|gif);base64,/.test(imageData))) return response.status(400).json({ error: 'Sponsor image is invalid.' })
-  const sponsor = { id: randomUUID(), name: cleanName.slice(0, 100), nic: cleanNic, amount: numericAmount, imageName: typeof imageName === 'string' ? imageName.slice(0, 180) : '', imageData: typeof imageData === 'string' ? imageData : '', visible: true, createdAt: new Date(), updatedAt: new Date() }
+  const cleanSupportDescription = typeof supportDescription === 'string' ? supportDescription.trim().slice(0, 240) : ''
+  const sponsor = { id: randomUUID(), name: cleanName.slice(0, 100), nic: cleanNic, amount: numericAmount, supportDescription: cleanSupportDescription, imageName: typeof imageName === 'string' ? imageName.slice(0, 180) : '', imageData: typeof imageData === 'string' ? imageData : '', visible: true, createdAt: new Date(), updatedAt: new Date() }
   await sponsors.insertOne(sponsor)
   response.status(201).json({ sponsor })
 })
@@ -505,6 +506,7 @@ app.patch('/api/admin/sponsors/:id', requireUser, requireAdmin, async (request, 
     if (!Number.isSafeInteger(amount) || amount < 0) return response.status(400).json({ error: 'Sponsor amount is invalid.' })
     updates.amount = amount
   }
+  if (typeof request.body?.supportDescription === 'string') updates.supportDescription = request.body.supportDescription.trim().slice(0, 240)
   await sponsors.updateOne({ id: sponsor.id }, { $set: updates })
   response.json({ sponsor: { ...sponsor, ...updates } })
 })

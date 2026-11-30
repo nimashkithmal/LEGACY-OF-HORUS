@@ -72,6 +72,7 @@ interface Sponsor {
   name: string
   nic: string
   amount: number
+  supportDescription?: string
   imageName?: string
   imageData?: string
   visible: boolean
@@ -546,7 +547,7 @@ function App() {
       }
       const result = await apiRequest<{ sponsor: Sponsor }>('/admin/sponsors', {
         method: 'POST',
-        body: JSON.stringify({ name: formData.get('sponsorName'), nic: formData.get('sponsorNic'), amount: Number(formData.get('sponsorAmount')), imageData, imageName }),
+        body: JSON.stringify({ name: formData.get('sponsorName'), nic: formData.get('sponsorNic'), amount: Number(formData.get('sponsorAmount') || 0), supportDescription: formData.get('supportDescription'), imageData, imageName }),
       })
       setSponsors((current) => [result.sponsor, ...current])
       setManagementMessage('Sponsor added.')
@@ -582,9 +583,11 @@ function App() {
       setManagementMessage('Sponsor amount is invalid.')
       return
     }
+    const supportDescription = window.prompt('Other support details', sponsor.supportDescription ?? '')
+    if (supportDescription === null) return
     try {
-      await apiRequest(`/admin/sponsors/${sponsor.id}`, { method: 'PATCH', body: JSON.stringify({ name, nic, amount }) })
-      setSponsors((current) => current.map((item) => item.id === sponsor.id ? { ...item, name, nic, amount } : item))
+      await apiRequest(`/admin/sponsors/${sponsor.id}`, { method: 'PATCH', body: JSON.stringify({ name, nic, amount, supportDescription }) })
+      setSponsors((current) => current.map((item) => item.id === sponsor.id ? { ...item, name, nic, amount, supportDescription } : item))
       setManagementMessage('Sponsor updated.')
     } catch (error) {
       setManagementMessage(error instanceof Error ? error.message : 'Could not update sponsor.')
@@ -1086,7 +1089,7 @@ function App() {
               <div className="public-sponsor-grid">
                 {publicData.sponsors.map((sponsor) => <article className="public-sponsor-card" key={sponsor.id}>
                   {sponsor.imageData ? <img src={sponsor.imageData} alt={`${sponsor.name} sponsor`} /> : <span className="public-sponsor-placeholder">H</span>}
-                  <div><strong>{sponsor.name}</strong><p>{currency.format(sponsor.amount)}</p><span>SPONSOR SUPPORT</span></div>
+                  <div><strong>{sponsor.name}</strong><p>{sponsor.supportDescription || (sponsor.amount > 0 ? currency.format(sponsor.amount) : 'Other support')}</p><span>SPONSOR SUPPORT</span></div>
                 </article>)}
               </div>
               <p className="public-sponsors-thanks">Thank you for supporting our legacy.</p>
@@ -1424,7 +1427,8 @@ function App() {
               {addSponsorFormOpen ? <form className="management-form sponsor-form" onSubmit={handleAddSponsor}>
                 <label className="field">Sponsor name<input name="sponsorName" type="text" required /></label>
                 <label className="field">NIC<input name="sponsorNic" type="text" required /></label>
-                <label className="field">Sponsor amount<input name="sponsorAmount" type="number" min="0" step="1" required /></label>
+                <label className="field">Sponsor amount (LKR; leave blank for non-cash support)<input name="sponsorAmount" type="number" min="0" step="1" /></label>
+                <label className="field">Other support details (optional)<textarea name="supportDescription" rows={2} maxLength={240} placeholder="For example: venue, transport, food, or equipment" /></label>
                 <label className="field">Sponsor image<input name="sponsorImage" type="file" accept="image/png,image/jpeg,image/webp" /></label>
                 <button className="button button-gold" type="submit"><UserPlus size={16} /> Save sponsor</button>
               </form> : null}
